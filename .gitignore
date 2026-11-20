@@ -8,5 +8,5 @@ __pycache__/
 *.sqlite3
 *.sock
 .empryo
-omarchy-youtube.figcraft
-omatube-design.pen
+*.figcraft
+*.pen
