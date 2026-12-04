@@ -4,7 +4,7 @@ set -euo pipefail
 export PATH=/usr/local/bin:/usr/bin
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-APP_ROOT="$HOME/.local/share/omatube"
+APP_ROOT="${XDG_DATA_HOME:-$HOME/.local/share}/omatube"
 APP="$APP_ROOT/app"
 MARKER="$APP_ROOT/.installed-version"
 

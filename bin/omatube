@@ -65,11 +65,11 @@ def log_path() -> Path:
 
 
 def config_home() -> Path:
-    return Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+    return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
 
 
 def data_home() -> Path:
-    return Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "omatube"
+    return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "omatube"
 
 
 def expand(path: str) -> Path:

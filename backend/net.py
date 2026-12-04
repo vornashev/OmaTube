@@ -12,7 +12,7 @@ import re
 import threading
 import time
 from typing import Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urljoin, urlparse
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -26,6 +26,10 @@ WARM_URLS = (
 )
 IMAGE_HOST_SUFFIXES = ("ytimg.com", "ggpht.com", "googleusercontent.com")
 DEFAULT_IMAGE_PORT = 47865
+IMAGE_CONNECTION_LIMIT = 32
+IMAGE_HEADER_TIMEOUT = 5
+IMAGE_WRITE_TIMEOUT = 5
+MAX_IMAGE_HEADER_BYTES = 16 * 1024
 MAX_IMAGE = 4 * 1024 * 1024
 VI_THUMB = re.compile(r"^(/vi(?:_webp)?/[A-Za-z0-9_-]+/)(?:maxresdefault|sddefault|hqdefault)(\.(?:jpg|webp))$")
 
@@ -74,11 +78,31 @@ class HttpClient:
 
     def get(self, url: str, timeout: float = 8.0, headers: dict[str, str] | None = None, max_bytes: int = 2 * 1024 * 1024) -> Reply:
         with self.session.get(url, headers=headers, timeout=(min(timeout, 5.0), timeout), stream=True) as response:
-            body = bytearray()
-            for chunk in response.iter_content(64 * 1024):
-                body.extend(chunk)
-                if len(body) > max_bytes: raise ValueError("Ответ слишком велик")
-            return Reply(response.status_code, {key.lower(): value for key, value in response.headers.items()}, bytes(body))
+            return self._read_reply(response, max_bytes)
+
+    @staticmethod
+    def _read_reply(response: requests.Response, max_bytes: int) -> Reply:
+        body = bytearray()
+        for chunk in response.iter_content(64 * 1024):
+            body.extend(chunk)
+            if len(body) > max_bytes: raise ValueError("Ответ слишком велик")
+        return Reply(response.status_code, {key.lower(): value for key, value in response.headers.items()}, bytes(body))
+
+    def get_image(self, url: str) -> Reply:
+        # Send each prepared GET directly through the session's pooled adapter.
+        # This leaves redirect handling here, including closing unused redirect bodies.
+        for _ in range(6):  # Initial request plus at most five redirects.
+            if not allowed_image_url(url):
+                raise ValueError("Хост изображения не разрешён")
+            request = self.session.prepare_request(requests.Request("GET", url))
+            if not allowed_image_url(request.url):
+                raise ValueError("Хост изображения не разрешён")
+            adapter = self.session.get_adapter(request.url)
+            with adapter.send(request, stream=True, timeout=(5, 8), proxies=self.session.proxies) as response:
+                if not response.is_redirect:
+                    return self._read_reply(response, MAX_IMAGE)
+                url = urljoin(request.url, response.headers["Location"])
+        raise ValueError("Слишком много перенаправлений изображения")
 
     def get_revalidated(self, url: str, timeout: float = 8.0) -> Reply:
         """GET with ETag / Last-Modified: an unchanged feed costs a 304 instead of a full body."""
@@ -118,9 +142,12 @@ class HttpClient:
 
 
 def allowed_image_url(url: str) -> bool:
-    parsed = urlparse(url)
-    host = (parsed.hostname or "").lower()
-    return parsed.scheme == "https" and not parsed.username and not parsed.port and any(
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return False
+    host = parsed.netloc.lower()
+    return parsed.scheme == "https" and re.fullmatch(r"[a-z0-9.-]+", host) is not None and any(
         host == suffix or host.endswith("." + suffix) for suffix in IMAGE_HOST_SUFFIXES)
 
 
@@ -170,9 +197,9 @@ class ImageCache:
 
     async def _download(self, target: str, original: str, path: Path) -> tuple[Path, str]:
         async with self._limit:
-            reply = await asyncio.to_thread(self.client.get, target, 8.0, None, MAX_IMAGE)
+            reply = await asyncio.to_thread(self.client.get_image, target)
             if reply.status == 404 and target != original:
-                reply = await asyncio.to_thread(self.client.get, original, 8.0, None, MAX_IMAGE)
+                reply = await asyncio.to_thread(self.client.get_image, original)
             if reply.status != 200 or not reply.body: raise OSError(f"HTTP {reply.status}")
             if not reply.headers.get("content-type", "").startswith("image/"): raise ValueError("Не изображение")
             temporary = path.with_suffix(".tmp")
@@ -202,6 +229,7 @@ class ImageServer:
     def __init__(self, cache: ImageCache, port: int = DEFAULT_IMAGE_PORT) -> None:
         self.cache = cache
         self.port = port
+        self._active_connections = 0
         self.server: asyncio.AbstractServer | None = None
 
     async def start(self) -> int:
@@ -221,13 +249,27 @@ class ImageServer:
     async def _respond(writer: asyncio.StreamWriter, status: str, body: bytes = b"", content_type: str = "text/plain") -> None:
         writer.write((f"HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {len(body)}\r\n"
                       "Cache-Control: max-age=86400\r\nConnection: close\r\n\r\n").encode() + body)
-        await writer.drain()
+        await asyncio.wait_for(writer.drain(), IMAGE_WRITE_TIMEOUT)
 
     async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        if self._active_connections >= IMAGE_CONNECTION_LIMIT:
+            writer.transport.abort()
+            return
+        self._active_connections += 1
         try:
-            line = await asyncio.wait_for(reader.readline(), 5)
+            async with asyncio.timeout(IMAGE_HEADER_TIMEOUT):
+                line = await reader.readline()
+                header_bytes = len(line)
+                while header_bytes <= MAX_IMAGE_HEADER_BYTES:
+                    header = await reader.readline()
+                    if not header:
+                        return
+                    header_bytes += len(header)
+                    if header in (b"\r\n", b"\n"):
+                        break
+                if header_bytes > MAX_IMAGE_HEADER_BYTES:
+                    return
             parts = line.decode("latin-1").split()
-            while (await asyncio.wait_for(reader.readline(), 5)) not in (b"\r\n", b"\n", b""): pass
             if len(parts) < 2 or parts[0] != "GET":
                 return await self._respond(writer, "405 Method Not Allowed")
             parsed = urlparse(parts[1])
@@ -243,8 +285,13 @@ class ImageServer:
             except (OSError, TimeoutError, asyncio.TimeoutError):
                 return await self._respond(writer, "502 Bad Gateway")
             await self._respond(writer, "200 OK", await asyncio.to_thread(path.read_bytes), content_type)
-        except (ConnectionError, asyncio.TimeoutError, TimeoutError):
-            pass
+        except (ConnectionError, TimeoutError, ValueError):
+            writer.transport.abort()
         finally:
-            try: writer.close()
-            except Exception: pass
+            writer.close()
+            try:
+                await asyncio.wait_for(writer.wait_closed(), IMAGE_WRITE_TIMEOUT)
+            except (ConnectionError, TimeoutError):
+                writer.transport.abort()
+            finally:
+                self._active_connections -= 1

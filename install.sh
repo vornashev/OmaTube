@@ -6,11 +6,11 @@ export PATH=/usr/local/bin:/usr/bin
 PLUGIN_ID="vornashev.omatube"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PLUGIN_DIR="$HOME/.config/omarchy/plugins/$PLUGIN_ID"
-APP_ROOT="$HOME/.local/share/omatube"
+APP_ROOT="${XDG_DATA_HOME:-$HOME/.local/share}/omatube"
 APP_DIR="$APP_ROOT/app"
 # Before 0.3 the backend ran as a systemd user unit; this install removes it.
 LEGACY_UNIT_DIR="$HOME/.config/systemd/user"
-CONFIG_DIR="$HOME/.config/omatube"
+CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/omatube"
 RUNTIME_DIR="${XDG_RUNTIME_DIR:?XDG_RUNTIME_DIR is required}/omatube"
 MARKER="$APP_ROOT/.installed-version"
 BACKEND_ONLY=0
@@ -40,6 +40,10 @@ if [[ "$EXTENSION_VERSION" != "$VERSION" ]]; then
 fi
 
 
+if [[ "$APP_ROOT" != /* || "$CONFIG_DIR" != /* ]]; then
+  echo "XDG_DATA_HOME and XDG_CONFIG_HOME must be absolute paths." >&2
+  exit 2
+fi
 exec 9>"${XDG_RUNTIME_DIR}/omatube-install.lock"
 flock 9
 mkdir -p "$PLUGIN_DIR/backend" "$PLUGIN_DIR/catalog" "$PLUGIN_DIR/scripts" "$PLUGIN_DIR/bin" "$APP_DIR/backend" "$APP_DIR/catalog" "$APP_DIR/scripts" "$APP_DIR/bin" "$APP_ROOT" "$CONFIG_DIR" "$RUNTIME_DIR" "$HOME/.local/bin"

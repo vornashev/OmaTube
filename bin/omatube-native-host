@@ -35,7 +35,7 @@ class HostError(Exception):
 
 
 def data_dir() -> Path:
-    return Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "omatube"
+    return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "omatube"
 
 
 def host_version() -> str:

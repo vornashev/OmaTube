@@ -52,7 +52,7 @@ Omarchy with Omarchy Shell. Nothing else: Python, mpv, ffmpeg and jq ship with O
 omarchy plugin add https://github.com/vornashev/OmaTube.git --enable
 ```
 
-On first load, the plugin creates its own Python environment under `~/.local/share/omatube`, sets up the `omatube` command and starts the backend. You don't need sudo. The first start takes a minute while dependencies download.
+On first load, the plugin creates its own Python environment under `${XDG_DATA_HOME:-$HOME/.local/share}/omatube`, sets up the `omatube` command and starts the backend. You don't need sudo. The first start takes a minute while dependencies download.
 
 The backend is a regular user process, started by the widget or the browser extension when they need it. It keeps playing when the shell restarts and stops when you log out. The catalog worker runs in Deno's permission sandbox: network access and one scratch directory, nothing else.
 
@@ -70,7 +70,7 @@ Your library and settings are kept. After an update, press **Reload** on the ext
 
 ```bash
 ~/.config/omarchy/plugins/vornashev.omatube/uninstall.sh          # keep library and settings
-~/.config/omarchy/plugins/vornashev.omatube/uninstall.sh --purge  # remove everything
+~/.config/omarchy/plugins/vornashev.omatube/uninstall.sh --purge  # also remove library, cookies and settings
 ```
 
 Use this script rather than `omarchy plugin remove`: the script also stops the backend and unregisters the browser bridge.

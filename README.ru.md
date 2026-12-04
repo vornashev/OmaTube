@@ -52,7 +52,7 @@ Omarchy с Omarchy Shell. Больше ничего: Python, mpv, ffmpeg и jq �
 omarchy plugin add https://github.com/vornashev/OmaTube.git --enable
 ```
 
-При первой загрузке плагин создаст собственное Python-окружение в `~/.local/share/omatube`, настроит команду `omatube` и запустит бэкенд. Права root не нужны. Первый запуск занимает около минуты, пока скачиваются зависимости.
+При первой загрузке плагин создаст собственное Python-окружение в `${XDG_DATA_HOME:-$HOME/.local/share}/omatube`, настроит команду `omatube` и запустит бэкенд. Права root не нужны. Первый запуск занимает около минуты, пока скачиваются зависимости.
 
 Бэкенд — обычный пользовательский процесс. Его запускает виджет или расширение браузера, когда он им нужен. Он продолжает играть при перезапуске шелла и завершается при выходе из системы. Воркер каталога работает в песочнице разрешений Deno: доступ к сети и одна рабочая папка, больше ничего.
 
@@ -70,7 +70,7 @@ omarchy plugin update vornashev.omatube
 
 ```bash
 ~/.config/omarchy/plugins/vornashev.omatube/uninstall.sh          # медиатека и настройки сохранятся
-~/.config/omarchy/plugins/vornashev.omatube/uninstall.sh --purge  # удалить всё
+~/.config/omarchy/plugins/vornashev.omatube/uninstall.sh --purge  # также удалить библиотеку, cookies и настройки
 ```
 
 Используйте этот скрипт, а не `omarchy plugin remove`: он ещё и останавливает бэкенд и снимает регистрацию моста для браузера.

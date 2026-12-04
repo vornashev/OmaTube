@@ -79,8 +79,8 @@ class Backend:
     def __init__(self, app_root: Path) -> None:
         runtime_env = os.environ.get("XDG_RUNTIME_DIR")
         if not runtime_env: raise OmaTubeError("dependency_missing", "XDG_RUNTIME_DIR не задан")
-        data_home = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "omatube"
-        config_home = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "omatube"
+        data_home = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "omatube"
+        config_home = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "omatube"
         self.runtime = Path(runtime_env) / "omatube"; self.runtime.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.runtime.chmod(0o700); data_home.mkdir(parents=True, exist_ok=True, mode=0o700); config_home.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.socket_path = self.runtime / "backend.sock"

@@ -6,6 +6,9 @@ import threading
 import unittest
 import urllib.request
 
+import requests
+from unittest.mock import AsyncMock, Mock, patch
+
 from backend.net import HttpClient, ImageCache, ImageServer, NetStats, Reply, allowed_image_url, downsized
 
 JPEG = b"\xff\xd8\xff\xe0" + b"0" * 64
@@ -25,7 +28,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 class StubClient:
     def __init__(self, replies):
         self.replies = replies; self.calls = []
-    def get(self, url, timeout=8.0, headers=None, max_bytes=0):
+    def get_image(self, url):
         self.calls.append(url)
         return self.replies.get(url) or Reply(404, {}, b"")
 
@@ -58,6 +61,37 @@ class HelperTests(unittest.TestCase):
 
 
 class ClientTests(unittest.TestCase):
+    @staticmethod
+    def image_reply(location=None):
+        response = requests.Response()
+        response.status_code = 302 if location else 200
+        if location:
+            response.headers["Location"] = location
+        response._content = JPEG
+        response._content_consumed = True
+        return response
+
+    def test_image_redirects_follow_only_allowed_hosts(self):
+        client = HttpClient()
+        initial = "https://i.ytimg.com/one"
+        other = "https://yt3.ggpht.com/image"
+        adapter = client.session.get_adapter(initial)
+        with patch.object(adapter, "send", side_effect=[
+            self.image_reply("/two"), self.image_reply(other), self.image_reply()
+        ]) as send:
+            self.assertEqual(client.get_image(initial).body, JPEG)
+            self.assertEqual([call.args[0].url for call in send.call_args_list],
+                             [initial, "https://i.ytimg.com/two", other])
+        for location in ("https://example.org/image", "http://i.ytimg.com/image"):
+            with self.subTest(location=location), patch.object(adapter, "send", return_value=self.image_reply(location)) as send:
+                with self.assertRaises(ValueError):
+                    client.get_image(initial)
+                send.assert_called_once()
+        with patch.object(adapter, "send", return_value=self.image_reply(initial)) as send:
+            with self.assertRaises(ValueError):
+                client.get_image(initial)
+            self.assertEqual(send.call_count, 6)
+
     def test_revalidation_reuses_body_on_304(self):
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -70,6 +104,7 @@ class ClientTests(unittest.TestCase):
             self.assertEqual(Handler.hits, 2)
         finally:
             server.shutdown()
+            server.server_close()
 
 
 class ImageTests(unittest.IsolatedAsyncioTestCase):
@@ -95,6 +130,43 @@ class ImageTests(unittest.IsolatedAsyncioTestCase):
             cache.evict()
             self.assertEqual(sorted(entry.name for entry in Path(temp).iterdir()), ["f2"])
 
+    async def test_header_deadline_covers_request_line_and_all_headers(self):
+        server = ImageServer(Mock())
+        reader = asyncio.StreamReader()
+        writer = Mock()
+        writer.wait_closed = AsyncMock()
+        deadline = asyncio.timeout(None)
+        reader.feed_data(b"GET /img HTTP/1.1\r\n")
+        with patch("backend.net.asyncio.timeout", return_value=deadline) as timeout:
+            task = asyncio.create_task(server._handle(reader, writer))
+            await asyncio.sleep(0)
+            reader.feed_data(b"Host: localhost\r\n")
+            await asyncio.sleep(0)
+            deadline.reschedule(asyncio.get_running_loop().time())
+            await asyncio.wait_for(task, 1)
+        timeout.assert_called_once_with(5)
+        writer.transport.abort.assert_called_once()
+        server.cache.get.assert_not_called()
+
+    async def test_busy_server_rejects_then_accepts_after_disconnect(self):
+        server = ImageServer(Mock())
+        reader = asyncio.StreamReader()
+        writer = Mock()
+        writer.wait_closed = AsyncMock()
+        with patch("backend.net.IMAGE_CONNECTION_LIMIT", 1):
+            task = asyncio.create_task(server._handle(reader, writer))
+            await asyncio.sleep(0)
+            rejected = Mock()
+            await server._handle(asyncio.StreamReader(), rejected)
+            rejected.transport.abort.assert_called_once()
+            reader.feed_eof()
+            await task
+            next_reader = asyncio.StreamReader()
+            next_reader.feed_data(b"GET / HTTP/1.1\r\n\r\n")
+            writer.drain = AsyncMock()
+            await server._handle(next_reader, writer)
+            self.assertIn(b"404 Not Found", writer.write.call_args.args[0])
+
     async def test_server_serves_cached_image_over_http(self):
         with tempfile.TemporaryDirectory() as temp:
             url = "https://i.ytimg.com/vi/abc123/hqdefault.jpg"
@@ -107,7 +179,8 @@ class ImageTests(unittest.IsolatedAsyncioTestCase):
                         with urllib.request.urlopen(f"http://127.0.0.1:{port}/img?u={target}", timeout=5) as response:
                             return response.status, response.read()
                     except urllib.error.HTTPError as error:
-                        return error.code, b""
+                        with error:
+                            return error.code, b""
                 self.assertEqual(await asyncio.to_thread(fetch, url), (200, JPEG))
                 self.assertEqual((await asyncio.to_thread(fetch, "https://example.com/a.jpg"))[0], 403)
             finally:
