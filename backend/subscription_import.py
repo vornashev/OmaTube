@@ -9,7 +9,7 @@ from typing import Any
 
 from .auth import secure_cookie_file
 from .errors import OmaTubeError
-from .tools import die_with_parent
+from .tools import die_with_parent, yt_dlp_env
 
 CHANNELS_URL = "https://www.youtube.com/feed/channels"
 MAX_OUTPUT = 16 * 1024 * 1024
@@ -38,12 +38,11 @@ async def fetch_channels(python: Path | str, cookies: Path | None, proxy: str | 
         raise OmaTubeError("auth_required", "Для импорта подписок войдите в аккаунт в настройках")
     argv = [str(python), "-m", "yt_dlp", "--ignore-config", "--flat-playlist", "--dump-single-json",
             "--socket-timeout", "8", "--extractor-retries", "3", "--cookies", str(cookies)]
-    if proxy: argv.extend(["--proxy", proxy])
     argv.extend(["--", CHANNELS_URL])
     process: asyncio.subprocess.Process | None = None
     try:
         process = await asyncio.create_subprocess_exec(*argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, start_new_session=True,
-                                                         preexec_fn=die_with_parent)
+                                                         preexec_fn=die_with_parent, env=yt_dlp_env(proxy))
         stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
     except (asyncio.CancelledError, TimeoutError) as exc:
         if process is not None and process.returncode is None:

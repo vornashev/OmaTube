@@ -47,13 +47,16 @@ class ResolverTests(unittest.IsolatedAsyncioTestCase):
         process = SimpleNamespace(
             returncode=0, communicate=AsyncMock(return_value=(json.dumps(payload).encode(), b"")),
         )
-        with patch("backend.resolver.asyncio.create_subprocess_exec", AsyncMock(return_value=process)):
-            resolved = await MediaResolver("python", proxy="http://localhost:1234").resolve("AAAAAA1")
+        proxy = "http://user:example@proxy.invalid:1234"
+        with patch("backend.resolver.asyncio.create_subprocess_exec", AsyncMock(return_value=process)) as spawn:
+            resolved = await MediaResolver("python", proxy=proxy).resolve("AAAAAA1")
+        self.assertFalse(any(proxy in arg for arg in spawn.await_args.args))
+        self.assertEqual(spawn.await_args.kwargs["env"]["https_proxy"], proxy)
         self.assertEqual(resolved.audio.url, "https://stream.invalid/audio")
         self.assertEqual(resolved.video.url, "https://stream.invalid/video")
         self.assertEqual(resolved.audio.headers, {"user-agent": "shared", "referer": "https://audio.invalid", "cookie": "audio=1"})
         self.assertEqual(resolved.video.headers["cookie"], "video=1")
-        self.assertEqual(resolved.audio.proxy, "http://localhost:1234")
+        self.assertEqual(resolved.audio.proxy, proxy)
         self.assertEqual(resolved.video.proxy, resolved.audio.proxy)
         self.assertEqual((resolved.duration, resolved.title, resolved.seekable), (90, "Track", True))
 

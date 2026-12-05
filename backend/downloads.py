@@ -12,7 +12,7 @@ from uuid import uuid4
 
 from .auth import secure_cookie_file
 from .errors import OmaTubeError
-from .tools import deno, die_with_parent, system_tool
+from .tools import deno, die_with_parent, system_tool, yt_dlp_env
 from .urls import canonical_video_url
 
 PROGRESS = re.compile(r"^download:(\d+|NA)/(\d+|NA)/(\d+|NA)/([\d.]+|NA)/([\d.]+|NA)$")
@@ -71,7 +71,6 @@ class DownloadManager:
             height = self.quality()
             argv += ["-f", f"bestvideo[height<={height}]+bestaudio/best[height<={height}]", "--merge-output-format", "mp4"]
         if self.cookies_path and secure_cookie_file(self.cookies_path): argv += ["--cookies", str(self.cookies_path)]
-        if self.proxy: argv += ["--proxy", self.proxy]
         return [*argv, "--", canonical_video_url(item["videoId"])]
 
     def add(self, media: dict[str, Any], kind: str) -> dict[str, Any]:
@@ -100,7 +99,7 @@ class DownloadManager:
         try:
             process = await asyncio.create_subprocess_exec(*self.argv(item), stdout=asyncio.subprocess.PIPE,
                                                             stderr=asyncio.subprocess.PIPE, start_new_session=True,
-                                                            preexec_fn=die_with_parent)
+                                                            preexec_fn=die_with_parent, env=yt_dlp_env(self.proxy))
             self.processes[download_id] = process
             stderr_task = asyncio.ensure_future(process.stderr.read(65536))
             filepath = None; last_write = 0.0

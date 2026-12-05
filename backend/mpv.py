@@ -21,11 +21,9 @@ class MpvController:
         self,
         socket_path: Path,
         on_event: EventCallback,
-        proxy: str | None = None,
     ) -> None:
         self.socket_path = socket_path
         self.on_event = on_event
-        self.proxy = proxy
         self.process: asyncio.subprocess.Process | None = None
         self.reader: asyncio.StreamReader | None = None
         self.writer: asyncio.StreamWriter | None = None
@@ -190,8 +188,6 @@ class MpvController:
             "--audio-client-name=OmaTube",
             f"--input-ipc-server={self.socket_path}",
         ]
-        if self.proxy:
-            argv.append(f"--http-proxy={self.proxy}")
         try:
             process = await asyncio.create_subprocess_exec(
                 *argv,

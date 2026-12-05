@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from backend.catalog import worker_argv  # noqa: E402
-from backend.main import read_proxy_file, single_instance  # noqa: E402
+from backend.main import MAX_PROXY_FILE_BYTES, read_proxy_file, single_instance  # noqa: E402
 
 
 class WorkerPermissionsTest(unittest.TestCase):
@@ -49,6 +49,28 @@ class SingleInstanceTest(unittest.TestCase):
 
 
 class ProxyFileTest(unittest.TestCase):
+    def test_file_size_limit_even_when_metadata_understates_the_size(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "proxy"
+            url = b"http://localhost:7897"
+            path.write_bytes(url.ljust(MAX_PROXY_FILE_BYTES))
+            self.assertEqual(read_proxy_file(path), url.decode())
+            info = path.stat()
+            with path.open("ab") as stream:
+                stream.write(b" ")
+            self.assertIsNone(read_proxy_file(path))
+            with mock.patch("backend.main.os.fstat", return_value=info):
+                self.assertIsNone(read_proxy_file(path))
+
+    def test_fifo_without_writer_is_ignored_at_startup(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "proxy"
+            os.mkfifo(path)
+            subprocess.run([sys.executable, "-c",
+                            "from backend.main import read_proxy_file; import sys; "
+                            "sys.exit(read_proxy_file(sys.argv[1]) is not None)", str(path)],
+                           cwd=ROOT, timeout=5, check=True)
+
     def test_first_non_comment_line_is_the_proxy(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "proxy"

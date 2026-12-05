@@ -14,7 +14,7 @@ from .auth import secure_cookie_file
 from .cache import ByteTTLCache
 from .errors import OmaTubeError
 from .net import NetStats
-from .tools import deno, die_with_parent
+from .tools import deno, die_with_parent, yt_dlp_env
 from .urls import canonical_video_url
 
 MAX_OUTPUT = 8 * 1024 * 1024
@@ -222,14 +222,12 @@ class MediaResolver:
         ]
         if self.cookies_path and secure_cookie_file(self.cookies_path):
             argv.extend(["--cookies", str(self.cookies_path)])
-        if self.proxy:
-            argv.extend(["--proxy", self.proxy])
         argv.extend(["--", canonical_video_url(video_id)])
         process: asyncio.subprocess.Process | None = None
         try:
             process = await asyncio.create_subprocess_exec(
                 *argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-                start_new_session=True, preexec_fn=die_with_parent,
+                start_new_session=True, preexec_fn=die_with_parent, env=yt_dlp_env(self.proxy),
             )
             stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=self.timeout)
         except asyncio.CancelledError:

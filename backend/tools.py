@@ -32,6 +32,17 @@ def deno() -> str:
     return venv_tool("deno")
 
 
+def yt_dlp_env(proxy: str | None) -> dict[str, str] | None:
+    if not proxy:
+        return None
+    # Match an explicit --proxy, including taking precedence over ambient bypass rules.
+    env = os.environ.copy()
+    for key in ("http_proxy", "https_proxy", "all_proxy", "no_proxy"):
+        value = "" if key == "no_proxy" else proxy
+        env[key] = env[key.upper()] = value
+    return env
+
+
 def die_with_parent() -> None:
     """preexec_fn for long-lived children: the kernel sends SIGTERM when the backend exits, however it exits.
 

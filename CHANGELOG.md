@@ -6,6 +6,13 @@ All notable changes to OmaTube are documented here. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [0.3.5] - 2026-12-05
+
+### Fixed
+
+- Playback, downloads and subscription import keep proxy credentials out of process arguments.
+- Startup reads at most 8 KiB plus one size-check byte from a regular proxy configuration file and ignores oversized files and special files.
+
 ## [0.3.4] - 2026-12-05
 
 ### Fixed
@@ -180,7 +187,8 @@ All notable changes to OmaTube are documented here. The format follows [Keep a C
 - Player header and panel expose video mode, quality, authentication status, and configurable bar content.
 - Stream resolution supports authenticated cookies, separate audio/video tracks, and bounded quality selection.
 
-[Unreleased]: https://github.com/vornashev/OmaTube/compare/v0.3.4...HEAD
+[Unreleased]: https://github.com/vornashev/OmaTube/compare/v0.3.5...HEAD
+[0.3.5]: https://github.com/vornashev/OmaTube/compare/v0.3.4...v0.3.5
 [0.3.4]: https://github.com/vornashev/OmaTube/compare/v0.3.3...v0.3.4
 [0.3.3]: https://github.com/vornashev/OmaTube/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/vornashev/OmaTube/compare/v0.3.1...v0.3.2

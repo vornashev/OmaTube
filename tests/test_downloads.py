@@ -3,6 +3,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from backend.downloads import DownloadManager, explain_failure, parse_progress
 from backend.storage import Storage
@@ -24,6 +25,15 @@ class DownloadTests(unittest.IsolatedAsyncioTestCase):
 
     async def asyncTearDown(self):
         await self.manager.shutdown(); self.storage.close(); self.temp.cleanup()
+
+    async def test_downloader_receives_proxy_only_in_environment(self):
+        proxy = "http://user:example@proxy.invalid:8080"
+        self.manager = DownloadManager(self.storage, self.root / "dl", sys.executable, None, proxy, lambda: None)
+        with patch("backend.downloads.asyncio.create_subprocess_exec", side_effect=FileNotFoundError) as spawn:
+            self.manager.add(MEDIA, "audio")
+            await asyncio.gather(*self.manager.tasks.values())
+        self.assertFalse(any(proxy in arg for arg in spawn.await_args.args))
+        self.assertEqual(spawn.await_args.kwargs["env"]["https_proxy"], proxy)
 
     def test_parse_progress_and_failure_messages(self):
         self.assertEqual(parse_progress("download:412/664/NA/5100.5/49"), {"downloaded": 412, "total": 664, "speed": 5100.5, "eta": 49.0})

@@ -8,6 +8,7 @@ import traceback
 import os
 from pathlib import Path
 import signal
+import stat
 import time
 from typing import Any, Awaitable, Callable
 from uuid import uuid4
@@ -32,6 +33,7 @@ from .sponsorblock import ACTIONS as SPONSOR_ACTIONS, CATEGORIES as SPONSOR_CATE
 from .urls import normalize_youtube_url
 
 MAX_REQUEST = 64 * 1024
+MAX_PROXY_FILE_BYTES = 8192
 MAX_RESPONSE = 8 * 1024 * 1024
 MAX_VIEW_CACHE_BYTES = 32 * 1024 * 1024
 DEFAULT_PREFERENCES = {
@@ -70,9 +72,25 @@ VIEW_OPERATION_KINDS = {
 
 def read_proxy_file(path: Path) -> str | None:
     """~/.config/omatube/proxy: one proxy URL, for every request the backend, mpv and yt-dlp make."""
-    try: lines = [line.strip() for line in path.read_text(encoding="utf-8").splitlines()]
-    except (OSError, UnicodeDecodeError): return None
-    return next((line for line in lines if line and not line.startswith("#")), None)
+    def open_nonblocking(name: str, flags: int) -> int:
+        return os.open(name, flags | os.O_NONBLOCK | os.O_NOCTTY)
+
+    try:
+        with open(path, "rb", opener=open_nonblocking) as source:
+            info = os.fstat(source.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_PROXY_FILE_BYTES:
+                return None
+            # Keep the read bounded even if the file grows after fstat.
+            data = source.read(MAX_PROXY_FILE_BYTES + 1)
+        if len(data) > MAX_PROXY_FILE_BYTES or b"\0" in data:
+            return None
+        for line in data.decode("utf-8").splitlines():
+            line = line.strip()
+            if line and not line.startswith("#"):
+                return line
+    except (OSError, UnicodeDecodeError):
+        pass
+    return None
 
 
 class Backend:
@@ -117,7 +135,7 @@ class Backend:
         self.maintenance_tasks: set[asyncio.Task[None]] = set()
         self.catalog_warm_task: asyncio.Task[Any] | None = None
         self.cache_task: asyncio.Task[None] | None = None
-        self.mpv = MpvController(self.runtime / "mpv.sock", self._mpv_event, proxy=proxy)
+        self.mpv = MpvController(self.runtime / "mpv.sock", self._mpv_event)
         self.player = Player(
             self.storage,
             self.resolver,

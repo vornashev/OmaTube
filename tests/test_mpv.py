@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, call, patch
 
 from backend.errors import OmaTubeError
 from backend.mpv import MpvController
+from backend.resolver import ResolvedStream
 
 
 class FakeProcess:
@@ -156,6 +157,11 @@ class MpvControllerTests(unittest.IsolatedAsyncioTestCase):
 
             self.assertEqual(results, ["ok", "ok"])
             self.assertEqual(spawn.await_count, 1)
+            proxy = "http://user:example@proxy.invalid:8080"
+            await controller._stream_options(ResolvedStream("https://stream.invalid/audio", {}, proxy))
+            commands = [json.loads(data)["command"] for data in writer.data]
+            self.assertIn(["set_property", "http-proxy", proxy], commands)
+            self.assertFalse(any("proxy" in arg for arg in spawn.await_args.args))
             await controller.stop()
 
     async def test_video_loader_brackets_window_preparation(self):

@@ -4,6 +4,7 @@ from pathlib import Path
 import stat
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from backend.errors import OmaTubeError
 from backend.subscription_import import fetch_channels, parse_channels
@@ -29,6 +30,17 @@ class ParseTests(unittest.TestCase):
 
 
 class FetchTests(unittest.IsolatedAsyncioTestCase):
+    async def test_import_passes_proxy_only_in_environment(self):
+        proxy = "http://user:example@proxy.invalid:8080"
+        with tempfile.TemporaryDirectory() as temp:
+            cookies = Path(temp) / "cookies.txt"
+            cookies.touch(mode=0o600)
+            with patch("backend.subscription_import.asyncio.create_subprocess_exec", side_effect=FileNotFoundError) as spawn:
+                with self.assertRaises(OmaTubeError):
+                    await fetch_channels("python", cookies, proxy)
+        self.assertFalse(any(proxy in arg for arg in spawn.await_args.args))
+        self.assertEqual(spawn.await_args.kwargs["env"]["https_proxy"], proxy)
+
     async def test_requires_cookies(self):
         with self.assertRaises(OmaTubeError) as ctx:
             await fetch_channels("python3", None, None)
