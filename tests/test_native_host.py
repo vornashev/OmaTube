@@ -51,6 +51,21 @@ class NativeHostTests(unittest.TestCase):
                                                    "XDG_RUNTIME_DIR": str(root / "run"), "HOME": str(root / "home")})
         self.environment.start(); self.root = root
 
+    def test_running_backend_must_match_selected_release(self):
+        app = self.root / "selected"
+        app.mkdir()
+        with patch.object(cli, "data_home", return_value=self.root), \
+             patch.object(cli, "backend_pid", return_value=os.getpid()), \
+             patch.object(cli, "is_backend", return_value=True):
+            selector = self.root / "app"
+            selector.symlink_to(Path.cwd())
+            self.assertEqual(cli.start(), 0)
+            selector.unlink()
+            selector.symlink_to(app)
+            with patch("sys.stderr", new_callable=io.StringIO) as error:
+                self.assertEqual(cli.start(), 1)
+            self.assertIn("does not belong", error.getvalue())
+
     def tearDown(self):
         self.environment.stop(); self.temporary.cleanup()
 

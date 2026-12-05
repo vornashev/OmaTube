@@ -13,7 +13,7 @@ class UninstallTests(unittest.TestCase):
             with self.subTest(custom=custom), tempfile.TemporaryDirectory() as directory:
                 home = Path(directory)
                 roots = [home / ".local/share", home / ".config"]
-                env = {"HOME": directory, "XDG_DATA_HOME": "", "XDG_CONFIG_HOME": ""}
+                env = {"HOME": directory, "XDG_RUNTIME_DIR": directory, "XDG_DATA_HOME": "", "XDG_CONFIG_HOME": ""}
                 if custom:
                     roots += [home / "custom data", home / "custom config"]
                     env.update(XDG_DATA_HOME=str(roots[2]), XDG_CONFIG_HOME=str(roots[3]))

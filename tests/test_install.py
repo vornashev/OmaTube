@@ -4,6 +4,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 
@@ -93,3 +94,70 @@ class InstallTests(unittest.TestCase):
             self.assertFalse(pending.exists())
             self.assertFalse(new.exists())
             self.assertEqual(live.resolve(), old)
+
+    def test_start_holds_lock_until_ready_and_uninstall_holds_it_until_removal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            env = {"HOME": tmp, "XDG_DATA_HOME": tmp, "XDG_RUNTIME_DIR": tmp}
+            release = home / "build"
+            app = home / "omatube/app"
+            app.parent.mkdir()
+            app.symlink_to(release)
+            cli = home / ".local/bin/omatube"
+            cli.parent.mkdir(parents=True)
+            cli.symlink_to(ROOT / "bin/omatube")
+            (release / ".venv/bin").mkdir(parents=True)
+            (release / ".venv/bin/python").symlink_to(sys.executable)
+            (release / "backend").mkdir()
+            (release / "backend/main.py").write_text("""
+import os, socket, time
+from pathlib import Path
+home = Path(os.environ["HOME"])
+(home / "spawned").write_text(str(os.getpid()))
+while not (home / "allow-ready").exists(): time.sleep(0.01)
+with socket.socket(socket.AF_UNIX) as server:
+    server.bind(str(home / "omatube/backend.sock"))
+    server.listen()
+    while True: server.accept()[0].close()
+""")
+            def wait_for(path):
+                for _ in range(500):
+                    if path.exists(): return
+                    time.sleep(0.01)
+                self.fail(f"Timed out waiting for {path.name}")
+
+            # Pause the real uninstall script in its first desktop operation.
+            uninstall_cmd = ["bash", "-c", """
+                omarchy() {
+                    touch "$HOME/removing"
+                    while [[ ! -e "$HOME/allow-remove" ]]; do sleep 0.02; done
+                }
+                source "$0"
+            """, str(ROOT / "uninstall.sh")]
+            def launch(cmd):
+                child = subprocess.Popen(cmd, env=env)
+                self.addCleanup(child.wait)
+                self.addCleanup(child.kill)
+                return child
+
+            starting = launch([cli, "start"])
+            wait_for(home / "spawned")
+            pid = int((home / "spawned").read_text())
+            def stop_fixture():
+                try: os.kill(pid, signal.SIGTERM)
+                except ProcessLookupError: pass
+            self.addCleanup(stop_fixture)
+            removing = launch(uninstall_cmd)
+            with self.assertRaises(subprocess.TimeoutExpired): removing.wait(timeout=0.2)
+            self.assertFalse((home / "removing").exists())
+            (home / "allow-ready").touch()
+            self.assertEqual(starting.wait(timeout=5), 0)
+            wait_for(home / "removing")
+            installing = launch([ROOT / "install.sh", "--recover"])
+            with self.assertRaises(subprocess.TimeoutExpired): installing.wait(timeout=0.2)
+            self.assertTrue(app.exists())
+            (home / "allow-remove").touch()
+            self.assertEqual(removing.wait(timeout=5), 0)
+            self.assertEqual(installing.wait(timeout=5), 0)
+            self.assertFalse(cli.is_symlink())
+            self.assertFalse(app.is_symlink())

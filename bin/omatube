@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 from __future__ import annotations
 
+from contextlib import contextmanager
 from datetime import datetime
 import fcntl
 import json
@@ -237,6 +238,8 @@ def is_backend(pid: int) -> bool:
 def backend_env() -> dict[str, str]:
     # The session variables (Wayland, D-Bus, XDG_RUNTIME_DIR) come from the caller; interpreter overrides do not.
     env = {key: value for key, value in os.environ.items() if not key.startswith(("PYTHON", "LD_"))}
+    env.pop("OMATUBE_INSTALLER", None)
+    env.pop("OMATUBE_LOCK_FD", None)
     env.update({"PATH": TRUSTED_PATH, "PYTHONUNBUFFERED": "1"})
     return env
 
@@ -246,34 +249,65 @@ def tail(path: Path, lines: int = 20) -> str:
     except OSError: return ""
 
 
-def wait_for_install() -> bool:
-    """Block while install.sh holds its lock: a backend started mid-install would run on a half-built venv.
-
-    install.sh restarts the backend itself when it is done, with OMATUBE_INSTALLER=1 to skip this wait."""
-    if os.environ.get("OMATUBE_INSTALLER") == "1": return True
-    runtime = os.environ.get("XDG_RUNTIME_DIR")
-    if not runtime: return True
-    try: descriptor = os.open(Path(runtime) / "omatube-install.lock", os.O_RDONLY | os.O_CREAT | os.O_CLOEXEC, 0o600)
-    except OSError: return True
+@contextmanager
+def lifecycle_lock():
+    """Share the installer's open file description for nested commands only."""
+    path = socket_path().parent.parent / "omatube-install.lock"
+    raw_fd = os.environ.get("OMATUBE_LOCK_FD")
+    inherited = False
+    if raw_fd and raw_fd.isdecimal():
+        try:
+            inherited = os.path.samestat(os.fstat(int(raw_fd)), path.stat())
+        except (OSError, OverflowError, ValueError):
+            pass
+    fd = os.dup(int(raw_fd)) if inherited else os.open(path, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600)
     try:
         deadline = time.monotonic() + INSTALL_TIMEOUT
         while True:
-            try: fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB); return True
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
             except BlockingIOError:
-                if time.monotonic() > deadline: return False
-                time.sleep(0.2)
-    finally: os.close(descriptor)
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("Timed out waiting for the OmaTube installation lock")
+                time.sleep(0.1)
+        yield fd, inherited
+    finally:
+        os.close(fd)  # A nested invocation must leave the parent's lock held.
+
+
+def lifecycle(command: str) -> int:
+    try:
+        with lifecycle_lock() as (fd, inherited):
+            internal = inherited and os.environ.get("OMATUBE_INSTALLER") == "1"
+            if not internal and (data_home() / ".activation-pending").is_dir():
+                installer = Path.home() / ".config/omarchy/plugins/vornashev.omatube/install.sh"
+                result = subprocess.run([str(installer), "--recover"], pass_fds=(fd,),
+                                        env={**os.environ, "OMATUBE_LOCK_FD": str(fd)})
+                if result.returncode: return result.returncode
+            if command in ("stop", "restart"):
+                result = stop()
+                if result or command == "stop": return result
+            return start()
+    except OSError as error:
+        print(f"OmaTube {command} failed: {error}", file=sys.stderr)
+        return 1
+
+
+def check_release(pid: int, app: Path) -> int:
+    try:
+        if is_backend(pid) and Path(f"/proc/{pid}/cwd").samefile(app):
+            return 0
+    except OSError:
+        pass
+    print(f"Backend on the OmaTube socket does not belong to {app}", file=sys.stderr)
+    return 1
 
 
 def start() -> int:
-    if not wait_for_install():
-        print("OmaTube is still installing; try again in a minute", file=sys.stderr); return 1
-    if os.environ.get("OMATUBE_INSTALLER") != "1" and (data_home() / ".activation-pending").is_dir():
-        installer = Path.home() / ".config/omarchy/plugins/vornashev.omatube/install.sh"
-        result = subprocess.run([str(installer), "--recover"])
-        if result.returncode: return result.returncode
-    if backend_pid(): return 0
     app = (data_home() / "app").resolve()
+    pid = backend_pid()
+    if pid: return check_release(pid, app)
     python = app / ".venv/bin/python"
     if not os.access(python, os.X_OK):
         print(f"OmaTube backend is not installed: {python}", file=sys.stderr); return 1
@@ -291,15 +325,25 @@ def start() -> int:
         # A session of its own: the backend outlives the shell or browser that started it, as a service would.
         process = subprocess.Popen([str(python), "-m", "backend.main", "--app-root", str(app)], cwd=app, env=backend_env(),
                                    stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
-    deadline = time.monotonic() + START_TIMEOUT
-    while time.monotonic() < deadline:
-        if backend_pid(): return 0
-        code = process.poll()
-        # 0 means another start won the lock; keep waiting for its socket.
-        if code not in (None, 0):
-            print(f"OmaTube backend exited with code {code}:\n{tail(log)}", file=sys.stderr); return 1
-        time.sleep(0.1)
-    print(f"OmaTube backend did not start within {START_TIMEOUT}s; see: omatube logs", file=sys.stderr); return 1
+    ready = False
+    try:
+        deadline = time.monotonic() + START_TIMEOUT
+        while time.monotonic() < deadline:
+            pid = backend_pid()
+            if pid:
+                ready = check_release(pid, app) == 0
+                return 0 if ready else 1
+            code = process.poll()
+            # 0 means another start won the lock; keep waiting for its socket.
+            if code not in (None, 0):
+                print(f"OmaTube backend exited with code {code}:\n{tail(log)}", file=sys.stderr); return 1
+            time.sleep(0.1)
+        print(f"OmaTube backend did not start within {START_TIMEOUT}s; see: omatube logs", file=sys.stderr)
+        return 1
+    finally:
+        if not ready and process.poll() is None:
+            process.kill()
+            process.wait()
 
 
 def stop() -> int:
@@ -340,9 +384,8 @@ def browser_setup_command(args: list[str]) -> int:
 def main() -> int:
     if len(sys.argv) >= 2 and sys.argv[1] == "browser-setup": return browser_setup_command(sys.argv[2:])
     if sys.argv[1:] == ["browser-status"]: return browser_status()
-    if sys.argv[1:] == ["start"]: return start()
-    if sys.argv[1:] == ["stop"]: return stop()
-    if sys.argv[1:] == ["restart"]: return stop() or start()
+    if len(sys.argv) == 2 and sys.argv[1] in ("start", "stop", "restart"):
+        return lifecycle(sys.argv[1])
     if sys.argv[1:2] == ["logs"]: return logs(sys.argv[2:])
     if len(sys.argv) < 2 or sys.argv[1] not in {"status", "details", "request"}:
         print("Usage: omatube start|stop|restart|logs [-f]|status|details|request '<JSON>'|browser-setup [--remove|--quiet|--dir <path>|--forget <path>]|browser-status", file=sys.stderr); return 2

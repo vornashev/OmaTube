@@ -18,12 +18,15 @@ if [[ "$data_home" != /* || "$config_home" != /* ]]; then
   exit 2
 fi
 
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$UID}"
+exec 9>>"$XDG_RUNTIME_DIR/omatube-install.lock"
+flock -x 9
 if [[ -d "$data_home/omatube/.activation-pending" ]]; then
-  "$(dirname "${BASH_SOURCE[0]}")/install.sh" --recover
+  OMATUBE_LOCK_FD=9 "$(dirname "${BASH_SOURCE[0]}")/install.sh" --recover
 fi
 
-if command -v omarchy >/dev/null; then omarchy plugin disable "$PLUGIN_ID" >/dev/null 2>&1 || true; fi
-if [[ -x "$HOME/.local/bin/omatube" ]]; then "$HOME/.local/bin/omatube" stop >/dev/null 2>&1 || true; fi
+if command -v omarchy >/dev/null; then omarchy plugin disable "$PLUGIN_ID" 9>&- >/dev/null 2>&1 || true; fi
+if [[ -x "$HOME/.local/bin/omatube" ]]; then OMATUBE_LOCK_FD=9 OMATUBE_INSTALLER=1 "$HOME/.local/bin/omatube" stop; fi
 if [[ -x "$HOME/.local/bin/omatube" ]]; then "$HOME/.local/bin/omatube" browser-setup --remove >/dev/null 2>&1 || true; fi
 rm -f "$LEGACY_UNIT_DIR/omatube.service" "$LEGACY_UNIT_DIR/default.target.wants/omatube.service" "$HOME/.local/bin/omatube"
 # Also remove program files installed at the fixed path used through 0.3.0.

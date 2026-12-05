@@ -26,8 +26,14 @@ if [[ "$APP_ROOT" != /* || "$CONFIG_DIR" != /* ]]; then
   echo "XDG_DATA_HOME and XDG_CONFIG_HOME must be absolute paths." >&2
   exit 2
 fi
-exec 9>"${XDG_RUNTIME_DIR}/omatube-install.lock"
-flock 9
+lock_file="$XDG_RUNTIME_DIR/omatube-install.lock"
+# Recovery can run inside a CLI start or an uninstall that already owns this lock.
+if [[ ${OMATUBE_LOCK_FD:-} =~ ^[0-9]+$ && /proc/self/fd/$OMATUBE_LOCK_FD -ef "$lock_file" ]]; then
+  exec 9>&"$OMATUBE_LOCK_FD"
+else
+  exec 9>>"$lock_file"
+fi
+flock -x 9
 
 # A pending record is published before stopping the old backend. Its selector either
 # points at the candidate (before the exchange) or holds the old app (after it).
@@ -38,14 +44,14 @@ recover() {
   [[ "$build" =~ ^build\.[a-zA-Z0-9]{8}$ ]] || { echo "Invalid activation record" >&2; return 1; }
   candidate="$APP_ROOT/backend-releases/$build"
   if [[ "$(readlink "$LIVE_APP" || true)" == "$candidate" ]]; then
-    "$CLI" stop
+    OMATUBE_LOCK_FD=9 OMATUBE_INSTALLER=1 "$CLI" stop
     if [[ -e "$PENDING/selector" || -L "$PENDING/selector" ]]; then
       mv -T --exchange --no-copy -- "$PENDING/selector" "$LIVE_APP"
     else
       mv -T -- "$LIVE_APP" "$PENDING/selector"
     fi
   fi
-  if [[ -f "$PENDING/was-running" ]]; then OMATUBE_INSTALLER=1 "$CLI" start; fi
+  if [[ -f "$PENDING/was-running" ]]; then OMATUBE_LOCK_FD=9 OMATUBE_INSTALLER=1 "$CLI" start; fi
   sync -f "$APP_ROOT"
   # Move the record away atomically. Recovery itself can be interrupted and retried.
   mv -T -- "$PENDING" "$candidate/recovered"
@@ -189,7 +195,7 @@ if [[ -x "$CLI" && -S "$RUNTIME_DIR/backend.sock" ]]; then touch "$stage/activat
 sync -f "$APP_ROOT"
 mv -T -- "$stage/activation" "$PENDING"
 sync -f "$APP_ROOT"
-if [[ -f "$PENDING/was-running" ]]; then "$CLI" stop; fi
+if [[ -f "$PENDING/was-running" ]]; then OMATUBE_LOCK_FD=9 OMATUBE_INSTALLER=1 "$CLI" stop; fi
 
 # Backend, launcher, browser assets and installed version switch with one rename.
 if [[ -e "$LIVE_APP" || -L "$LIVE_APP" ]]; then
@@ -197,7 +203,7 @@ if [[ -e "$LIVE_APP" || -L "$LIVE_APP" ]]; then
 else
   mv -T -- "$PENDING/selector" "$LIVE_APP"
 fi
-OMATUBE_INSTALLER=1 "$CLI" start
+OMATUBE_LOCK_FD=9 OMATUBE_INSTALLER=1 "$CLI" start
 "$CLI" status >/dev/null
 sync -f "$APP_ROOT"
 mv -T -- "$PENDING" "$stage/committed"
@@ -216,9 +222,9 @@ if ((BACKEND_ONLY)); then
   exit 0
 fi
 
-if command -v omarchy-shell >/dev/null && omarchy-shell shell ping >/dev/null 2>&1; then
-  omarchy-shell shell rescanPlugins >/dev/null
-  omarchy plugin enable "$PLUGIN_ID" --after omarchy.clock
+if command -v omarchy-shell >/dev/null && omarchy-shell shell ping 9>&- >/dev/null 2>&1; then
+  omarchy-shell shell rescanPlugins 9>&- >/dev/null
+  omarchy plugin enable "$PLUGIN_ID" --after omarchy.clock 9>&-
 else
   echo "Omarchy Shell is not running. Enable after login: omarchy plugin enable $PLUGIN_ID --after omarchy.clock"
 fi
