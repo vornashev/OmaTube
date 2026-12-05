@@ -185,26 +185,44 @@ class ImageCache:
         if not allowed_image_url(url): raise ValueError("Хост изображения не разрешён")
         target = downsized(url, width)
         path = self._path(target)
-        if path.exists() and path.stat().st_size > 0:
+        if path.is_file() and path.stat().st_size:
             os.utime(path)
             return path, self._type(path)
         task = self._inflight.get(target)
         if task is None:
-            task = asyncio.ensure_future(self._download(target, url, path))
-            self._inflight[target] = task
-            task.add_done_callback(lambda _: self._inflight.pop(target, None))
+            # Waiting belongs to the HTTP request. A timed-out request leaves no queued task.
+            await self._limit.acquire()
+            worker_started = False
+            try:
+                task = self._inflight.get(target)
+                if task is None:
+                    if path.is_file() and path.stat().st_size:
+                        return path, self._type(path)
+                    task = asyncio.create_task(self._download(target, url, path))
+                    self._inflight[target] = task
+                    task.add_done_callback(lambda done: self._finished(target, done))
+                    worker_started = True
+            finally:
+                # A new worker owns the permit until its blocking I/O actually finishes.
+                if not worker_started:
+                    self._limit.release()
         return await asyncio.shield(task)
 
+    def _finished(self, target: str, task: asyncio.Task) -> None:
+        self._inflight.pop(target)
+        self._limit.release()
+        if not task.cancelled():
+            task.exception()  # The last HTTP waiter may already have timed out.
+
     async def _download(self, target: str, original: str, path: Path) -> tuple[Path, str]:
-        async with self._limit:
-            reply = await asyncio.to_thread(self.client.get_image, target)
-            if reply.status == 404 and target != original:
-                reply = await asyncio.to_thread(self.client.get_image, original)
-            if reply.status != 200 or not reply.body: raise OSError(f"HTTP {reply.status}")
-            if not reply.headers.get("content-type", "").startswith("image/"): raise ValueError("Не изображение")
-            temporary = path.with_suffix(".tmp")
-            temporary.write_bytes(reply.body)
-            os.replace(temporary, path)
+        reply = await asyncio.to_thread(self.client.get_image, target)
+        if reply.status == 404 and target != original:
+            reply = await asyncio.to_thread(self.client.get_image, original)
+        if reply.status != 200 or not reply.body: raise OSError(f"HTTP {reply.status}")
+        if not reply.headers.get("content-type", "").startswith("image/"): raise ValueError("Не изображение")
+        temporary = path.with_suffix(".tmp")
+        temporary.write_bytes(reply.body)
+        os.replace(temporary, path)
         self._writes += 1
         if self._writes % 40 == 0: await asyncio.to_thread(self.evict)
         return path, self._type(path)

@@ -6,6 +6,13 @@ All notable changes to OmaTube are documented here. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-05
+
+### Fixed
+
+- A timed-out thumbnail request now leaves the download queue immediately. Active downloads remain shared and bounded.
+- Updates prepare a complete backend before switching versions and restore the previous installation if startup fails.
+
 ## [0.3.1] - 2026-12-05
 
 ### Fixed
@@ -160,7 +167,8 @@ All notable changes to OmaTube are documented here. The format follows [Keep a C
 - Player header and panel expose video mode, quality, authentication status, and configurable bar content.
 - Stream resolution supports authenticated cookies, separate audio/video tracks, and bounded quality selection.
 
-[Unreleased]: https://github.com/vornashev/OmaTube/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/vornashev/OmaTube/compare/v0.3.2...HEAD
+[0.3.2]: https://github.com/vornashev/OmaTube/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/vornashev/OmaTube/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/vornashev/OmaTube/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/vornashev/OmaTube/compare/v0.2.0...v0.2.1

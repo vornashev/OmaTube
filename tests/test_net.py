@@ -120,6 +120,40 @@ class ImageTests(unittest.IsolatedAsyncioTestCase):
             await cache.get(original, 300)
             self.assertEqual(len(client.calls), 2)
 
+    async def test_timed_out_cache_waiters_leave_no_download_backlog(self):
+        with tempfile.TemporaryDirectory() as temp:
+            cache = ImageCache(Path(temp), StubClient({}), concurrency=1)
+            started = asyncio.Event()
+            finish = asyncio.Event()
+            downloads = []
+
+            async def download(target, original, path):
+                downloads.append(target)
+                started.set()
+                await finish.wait()
+                path.write_bytes(JPEG)
+                return path, "image/jpeg"
+
+            first = "https://i.ytimg.com/first"
+            abandoned = "https://i.ytimg.com/abandoned"
+            next_url = "https://i.ytimg.com/next"
+            with patch.object(cache, "_download", side_effect=download):
+                owner = asyncio.create_task(cache.get(first))
+                await asyncio.wait_for(started.wait(), 1)
+                owner.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await owner
+                with self.assertRaises(TimeoutError):
+                    await asyncio.wait_for(cache.get(abandoned), 0.02)
+                self.assertEqual(list(cache._inflight), [first])
+                shared = asyncio.create_task(cache.get(first))
+                following = asyncio.create_task(cache.get(next_url))
+                await asyncio.sleep(0)
+                finish.set()
+                await asyncio.wait_for(asyncio.gather(shared, following), 1)
+                self.assertEqual(downloads, [first, next_url])
+                self.assertFalse(cache._inflight)
+
     async def test_rejects_foreign_hosts_and_evicts_oldest(self):
         with tempfile.TemporaryDirectory() as temp:
             cache = ImageCache(Path(temp), StubClient({}), max_bytes=100)

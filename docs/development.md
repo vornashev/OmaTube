@@ -92,5 +92,5 @@ Pushing the tag starts `.github/workflows/release.yml`. The workflow checks the 
 
 ## Updating dependencies
 
-- **yt-dlp and other Python packages:** edit `requirements.txt`, then regenerate `requirements.lock` with hashes for the wheels Omarchy uses (CPython on x86_64 Linux; `deno` also lists its aarch64 wheel). The installer reinstalls dependencies when the lock files change.
+- **yt-dlp and other Python packages:** edit `requirements.txt`, then regenerate `requirements.lock` with hashes for the wheels Omarchy uses (CPython on x86_64 Linux; `deno` also lists its aarch64 wheel). Each upgrade builds a new private environment from the lock files before switching the active backend.
 - **youtubei.js:** bump it in `package.json`, run `.venv/bin/deno install` to refresh `deno.lock`, then run the patch command from [Set up](#set-up). The patch fails loudly if upstream code changed; see [PATCHES](../PATCHES).

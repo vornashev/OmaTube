@@ -24,7 +24,7 @@ if [[ -x "$HOME/.local/bin/omatube" ]]; then "$HOME/.local/bin/omatube" browser-
 rm -f "$LEGACY_UNIT_DIR/omatube.service" "$LEGACY_UNIT_DIR/default.target.wants/omatube.service" "$HOME/.local/bin/omatube"
 # Also remove program files installed at the fixed path used through 0.3.0.
 for root in "$APP_ROOT" "$data_home/omatube"; do
-  rm -rf -- "$root/app" "$root/browser-extension" "$root/browser-extension-firefox" "$root/omatube-firefox.xpi" "$root/.installed-version"
+  rm -rf -- "$root/backend-releases" "$root/app" "$root/browser-extension" "$root/browser-extension-firefox" "$root/omatube-firefox.xpi" "$root/.installed-version"
 done
 rm -rf -- "$HOME/.config/omarchy/plugins/$PLUGIN_ID"
 if [[ "${1:-}" == "--purge" ]]; then

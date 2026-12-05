@@ -7,7 +7,8 @@ PLUGIN_ID="vornashev.omatube"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PLUGIN_DIR="$HOME/.config/omarchy/plugins/$PLUGIN_ID"
 APP_ROOT="${XDG_DATA_HOME:-$HOME/.local/share}/omatube"
-APP_DIR="$APP_ROOT/app"
+LIVE_APP="$APP_ROOT/app"
+CLI="$HOME/.local/bin/omatube"
 # Before 0.3 the backend ran as a systemd user unit; this install removes it.
 LEGACY_UNIT_DIR="$HOME/.config/systemd/user"
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/omatube"
@@ -46,11 +47,89 @@ if [[ "$APP_ROOT" != /* || "$CONFIG_DIR" != /* ]]; then
 fi
 exec 9>"${XDG_RUNTIME_DIR}/omatube-install.lock"
 flock 9
-mkdir -p "$PLUGIN_DIR/backend" "$PLUGIN_DIR/catalog" "$PLUGIN_DIR/scripts" "$PLUGIN_DIR/bin" "$APP_DIR/backend" "$APP_DIR/catalog" "$APP_DIR/scripts" "$APP_DIR/bin" "$APP_ROOT" "$CONFIG_DIR" "$RUNTIME_DIR" "$HOME/.local/bin"
+mkdir -p "$APP_ROOT/backend-releases" "$CONFIG_DIR" "$RUNTIME_DIR" "$HOME/.local/bin"
 chmod 700 "$APP_ROOT" "$CONFIG_DIR" "$RUNTIME_DIR"
 mkdir -p "$HOME/Videos/OmaTube"
 
-if [[ "$(realpath "$ROOT")" != "$(realpath "$PLUGIN_DIR")" ]]; then
+# Build the venv at its permanent path: installed entry points may embed that path.
+# The running installation continues to serve requests throughout preparation.
+APP_DIR="$(mktemp -d "$APP_ROOT/backend-releases/build.XXXXXXXX")"
+stage=""
+cli_stage=""
+activated=()
+destinations=()
+committed=0
+was_running=0
+starting=0
+old_release="$(readlink "$LIVE_APP" || true)"
+
+cleanup() {
+  local status=$? i src dst
+  trap - EXIT INT TERM
+  if (( ! committed )); then
+    if (( starting )); then "$CLI" stop || true; fi
+    for ((i=${#activated[@]}-1; i>=0; i--)); do
+      src="${activated[i]}"; dst="${destinations[i]}"
+      if [[ -e "$src" || -L "$src" ]]; then
+        mv -T --exchange --no-copy -- "$src" "$dst"
+      else
+        mv -T -- "$dst" "$src"
+      fi
+    done
+    if (( was_running )); then OMATUBE_INSTALLER=1 "$CLI" start; fi
+    rm -rf -- "$APP_DIR"
+  fi
+  if [[ -n "$stage" ]]; then rm -rf -- "$stage"; fi
+  if [[ -n "$cli_stage" ]]; then rm -rf -- "$cli_stage"; fi
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+stage="$(mktemp -d "$APP_ROOT/.install.XXXXXXXX")"
+cli_stage="$(mktemp -d "$HOME/.local/bin/.omatube.XXXXXXXX")"
+
+# Existing destinations stay available across each rename, including a legacy app directory.
+activate() {
+  local src="$1" dst="$2" interrupted=0
+  # Record the inverse rename before handling a signal that arrives during activation.
+  trap 'interrupted=1' INT TERM
+  if [[ -e "$dst" || -L "$dst" ]]; then
+    mv -T --exchange --no-copy -- "$src" "$dst"
+  else
+    mv -T -- "$src" "$dst"
+  fi
+  activated+=("$src")
+  destinations+=("$dst")
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  if (( interrupted )); then exit 130; fi
+}
+
+mkdir -p "$APP_DIR"/{backend,catalog,scripts,bin}
+
+for file in "$ROOT"/backend/*.py "$ROOT"/backend/*.lua; do install -m 644 "$file" "$APP_DIR/backend/$(basename "$file")"; done
+install -m 755 "$ROOT/catalog/worker.mjs" "$APP_DIR/catalog/worker.mjs"
+install -m 644 "$ROOT/catalog/cache.mjs" "$APP_DIR/catalog/cache.mjs"
+install -m 755 "$ROOT/scripts/patch-youtubei.mjs" "$APP_DIR/scripts/patch-youtubei.mjs"
+install -m 644 "$ROOT/requirements.lock" "$ROOT/package.json" "$ROOT/deno.lock" "$APP_DIR/"
+install -m 755 "$ROOT/bin/omatube" "$cli_stage/omatube"
+install -m 755 "$ROOT/bin/omatube-native-host" "$APP_DIR/bin/omatube-native-host"
+# Stable path for "Load unpacked" in Chromium; rebuilt so removed files do not linger.
+cp -R "$ROOT/browser-extension/src" "$stage/browser-extension"
+find "$stage/browser-extension" -name '*.test.mjs' -delete
+# Firefox flavour: an unpacked folder for about:debugging and an .xpi for "Install Add-on From File".
+"$ROOT/scripts/build-firefox-extension.sh" "$ROOT/browser-extension/src" "$stage/browser-extension-firefox" "$stage/omatube-firefox.xpi"
+python -m venv "$APP_DIR/.venv"
+"$APP_DIR/.venv/bin/python" -m pip install --disable-pip-version-check --no-input --quiet --require-hashes --only-binary=:all: --no-deps -r "$APP_DIR/requirements.lock"
+(cd "$APP_DIR" && DENO_DIR="$APP_DIR/.deno" DENO_NO_UPDATE_CHECK=1 "$APP_DIR/.venv/bin/deno" install --frozen --quiet)
+DENO_DIR="$APP_DIR/.deno" "$APP_DIR/.venv/bin/deno" run --quiet --no-prompt --allow-read="$APP_DIR/node_modules" \
+  --allow-write="$APP_DIR/node_modules" "$APP_DIR/scripts/patch-youtubei.mjs"
+ln -s -- "$APP_DIR" "$stage/app"
+printf '%s\n' "$VERSION" > "$stage/version"
+
+if [[ "$(realpath "$ROOT")" != "$(realpath -m "$PLUGIN_DIR")" ]]; then
+  mkdir -p "$PLUGIN_DIR"/{backend,catalog,scripts,bin}
   for file in manifest.json bootstrap.sh install.sh uninstall.sh requirements.lock package.json deno.lock PATCHES LICENSE; do
     install -C -m 644 "$ROOT/$file" "$PLUGIN_DIR/$file"
   done
@@ -70,23 +149,6 @@ if [[ "$(realpath "$ROOT")" != "$(realpath "$PLUGIN_DIR")" ]]; then
   rm -rf "$PLUGIN_DIR/systemd" "$PLUGIN_DIR/package-lock.json"
 fi
 
-for file in "$ROOT"/backend/*.py "$ROOT"/backend/*.lua; do install -m 644 "$file" "$APP_DIR/backend/$(basename "$file")"; done
-install -m 755 "$ROOT/catalog/worker.mjs" "$APP_DIR/catalog/worker.mjs"
-install -m 644 "$ROOT/catalog/cache.mjs" "$APP_DIR/catalog/cache.mjs"
-install -m 755 "$ROOT/scripts/patch-youtubei.mjs" "$APP_DIR/scripts/patch-youtubei.mjs"
-install -m 644 "$ROOT/requirements.lock" "$ROOT/package.json" "$ROOT/deno.lock" "$APP_DIR/"
-rm -f "$APP_DIR/package-lock.json"
-install -m 755 "$ROOT/bin/omatube" "$HOME/.local/bin/omatube"
-install -m 755 "$ROOT/bin/omatube-native-host" "$APP_DIR/bin/omatube-native-host"
-# Stable path for "Load unpacked" in Chromium; rebuilt so removed files do not linger.
-rm -rf "$APP_ROOT/browser-extension"
-cp -R "$ROOT/browser-extension/src" "$APP_ROOT/browser-extension"
-find "$APP_ROOT/browser-extension" -name '*.test.mjs' -delete
-# Firefox flavour: an unpacked folder for about:debugging and an .xpi for "Install Add-on From File".
-"$ROOT/scripts/build-firefox-extension.sh" "$ROOT/browser-extension/src" "$APP_ROOT/browser-extension-firefox" "$APP_ROOT/omatube-firefox.xpi"
-"$HOME/.local/bin/omatube" browser-setup >/dev/null || echo "Browser bridge was not installed; run: omatube browser-setup" >&2
-# The unit file goes now; the backend it started is stopped by the restart below, and nothing starts it at login.
-rm -f "$LEGACY_UNIT_DIR/omatube.service" "$LEGACY_UNIT_DIR/default.target.wants/omatube.service"
 # A proxy set through a drop-in for that unit moves to ~/.config/omatube/proxy, which the backend reads itself.
 if [[ ! -e "$CONFIG_DIR/proxy" && -d "$LEGACY_UNIT_DIR/omatube.service.d" ]]; then
   legacy_proxy="$(sed -nE 's/^[[:space:]]*Environment=["]?OMATUBE_PROXY=([^"[:space:]]+).*/\1/p' "$LEGACY_UNIT_DIR"/omatube.service.d/*.conf 2>/dev/null | tail -n 1 || true)"
@@ -97,23 +159,28 @@ if [[ ! -e "$CONFIG_DIR/proxy" && -d "$LEGACY_UNIT_DIR/omatube.service.d" ]]; th
   fi
 fi
 
-DEPENDENCY_DIGEST="$(sha256sum "$ROOT/requirements.lock" "$ROOT/package.json" "$ROOT/deno.lock" | sha256sum | cut -d' ' -f1)"
-if [[ ! -x "$APP_DIR/.venv/bin/deno" || ! -f "$APP_DIR/.dependency-digest" || "$(<"$APP_DIR/.dependency-digest")" != "$DEPENDENCY_DIGEST" ]]; then
-  rm -rf "$APP_DIR/.venv" "$APP_DIR/node_modules" "$APP_DIR/.deno"
-  python -m venv "$APP_DIR/.venv"
-  "$APP_DIR/.venv/bin/python" -m pip install --disable-pip-version-check --no-input --quiet --require-hashes --only-binary=:all: --no-deps -r "$APP_DIR/requirements.lock"
-  # npm packages at the exact versions and integrity hashes in deno.lock; Deno runs no package lifecycle scripts.
-  (cd "$APP_DIR" && DENO_DIR="$APP_DIR/.deno" DENO_NO_UPDATE_CHECK=1 "$APP_DIR/.venv/bin/deno" install --frozen --quiet)
-  DENO_DIR="$APP_DIR/.deno" "$APP_DIR/.venv/bin/deno" run --quiet --no-prompt --allow-read="$APP_DIR/node_modules" \
-    --allow-write="$APP_DIR/node_modules" "$APP_DIR/scripts/patch-youtubei.mjs"
-  printf '%s\n' "$DEPENDENCY_DIGEST" > "$APP_DIR/.dependency-digest"
+if [[ -x "$CLI" && -S "$RUNTIME_DIR/backend.sock" ]]; then
+  was_running=1
+  "$CLI" stop
 fi
+activate "$stage/app" "$LIVE_APP"
+activate "$cli_stage/omatube" "$CLI"
+for asset in browser-extension browser-extension-firefox omatube-firefox.xpi; do
+  activate "$stage/$asset" "$APP_ROOT/$asset"
+done
+starting=1
+OMATUBE_INSTALLER=1 "$CLI" start
+"$CLI" status >/dev/null
+activate "$stage/version" "$MARKER"
+committed=1
 
-# Inside the install lock: tell omatube not to wait for it.
-OMATUBE_INSTALLER=1 "$HOME/.local/bin/omatube" restart
-printf '%s\n' "$VERSION" > "$MARKER"
-chmod 644 "$MARKER"
-
+# Only retire a previous generation created by this installer.
+if [[ "${old_release%/*}" == "$APP_ROOT/backend-releases" && "${old_release##*/}" == build.* ]]; then
+  rm -rf -- "$old_release"
+fi
+"$CLI" browser-setup >/dev/null || echo "Browser bridge was not installed; run: omatube browser-setup" >&2
+# Retire the legacy service only after the replacement is serving requests.
+rm -f "$LEGACY_UNIT_DIR/omatube.service" "$LEGACY_UNIT_DIR/default.target.wants/omatube.service"
 if ((BACKEND_ONLY)); then
   printf 'OmaTube backend %s installed.\n' "$VERSION"
   exit 0
