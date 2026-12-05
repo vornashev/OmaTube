@@ -3,10 +3,10 @@ from pathlib import Path
 import http.server
 import tempfile
 import threading
+import sys
 import unittest
 import urllib.request
 
-import requests
 from unittest.mock import AsyncMock, Mock, patch
 
 from backend.net import HttpClient, ImageCache, ImageServer, NetStats, Reply, allowed_image_url, downsized
@@ -28,7 +28,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 class StubClient:
     def __init__(self, replies):
         self.replies = replies; self.calls = []
-    def get_image(self, url):
+    async def get_image(self, url):
         self.calls.append(url)
         return self.replies.get(url) or Reply(404, {}, b"")
 
@@ -61,37 +61,6 @@ class HelperTests(unittest.TestCase):
 
 
 class ClientTests(unittest.TestCase):
-    @staticmethod
-    def image_reply(location=None):
-        response = requests.Response()
-        response.status_code = 302 if location else 200
-        if location:
-            response.headers["Location"] = location
-        response._content = JPEG
-        response._content_consumed = True
-        return response
-
-    def test_image_redirects_follow_only_allowed_hosts(self):
-        client = HttpClient()
-        initial = "https://i.ytimg.com/one"
-        other = "https://yt3.ggpht.com/image"
-        adapter = client.session.get_adapter(initial)
-        with patch.object(adapter, "send", side_effect=[
-            self.image_reply("/two"), self.image_reply(other), self.image_reply()
-        ]) as send:
-            self.assertEqual(client.get_image(initial).body, JPEG)
-            self.assertEqual([call.args[0].url for call in send.call_args_list],
-                             [initial, "https://i.ytimg.com/two", other])
-        for location in ("https://example.org/image", "http://i.ytimg.com/image"):
-            with self.subTest(location=location), patch.object(adapter, "send", return_value=self.image_reply(location)) as send:
-                with self.assertRaises(ValueError):
-                    client.get_image(initial)
-                send.assert_called_once()
-        with patch.object(adapter, "send", return_value=self.image_reply(initial)) as send:
-            with self.assertRaises(ValueError):
-                client.get_image(initial)
-            self.assertEqual(send.call_count, 6)
-
     def test_revalidation_reuses_body_on_304(self):
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -108,6 +77,26 @@ class ClientTests(unittest.TestCase):
 
 
 class ImageTests(unittest.IsolatedAsyncioTestCase):
+    async def test_image_redirects_follow_only_allowed_hosts(self):
+        client = HttpClient()
+        initial = "https://i.ytimg.com/one"
+        other = "https://yt3.ggpht.com/image"
+        ok = Reply(200, {"location": ""}, JPEG)
+        def redirect(url): return Reply(302, {"location": url}, b"")
+        with patch.object(client, "_image_request", side_effect=[redirect("/two"), redirect(other), ok]) as send:
+            self.assertEqual((await client.get_image(initial)).body, JPEG)
+            self.assertEqual([call.args[0] for call in send.await_args_list],
+                             [initial, "https://i.ytimg.com/two", other])
+        for location in ("https://example.org/image", "http://i.ytimg.com/image"):
+            with self.subTest(location=location), patch.object(client, "_image_request", return_value=redirect(location)) as send:
+                with self.assertRaises(ValueError):
+                    await client.get_image(initial)
+                send.assert_awaited_once()
+        with patch.object(client, "_image_request", return_value=redirect(initial)) as send:
+            with self.assertRaises(ValueError):
+                await client.get_image(initial)
+            self.assertEqual(send.await_count, 6)
+
     async def test_cache_dedupes_downloads_and_falls_back_to_original(self):
         with tempfile.TemporaryDirectory() as temp:
             original = "https://i.ytimg.com/vi/abc123/maxresdefault.jpg"
@@ -140,18 +129,52 @@ class ImageTests(unittest.IsolatedAsyncioTestCase):
             with patch.object(cache, "_download", side_effect=download):
                 owner = asyncio.create_task(cache.get(first))
                 await asyncio.wait_for(started.wait(), 1)
+                shared = asyncio.create_task(cache.get(first))
+                await asyncio.sleep(0)
                 owner.cancel()
                 with self.assertRaises(asyncio.CancelledError):
                     await owner
                 with self.assertRaises(TimeoutError):
                     await asyncio.wait_for(cache.get(abandoned), 0.02)
                 self.assertEqual(list(cache._inflight), [first])
-                shared = asyncio.create_task(cache.get(first))
                 following = asyncio.create_task(cache.get(next_url))
                 await asyncio.sleep(0)
                 finish.set()
                 await asyncio.wait_for(asyncio.gather(shared, following), 1)
                 self.assertEqual(downloads, [first, next_url])
+                self.assertFalse(cache._inflight)
+
+    async def test_transfer_deadline_and_last_waiter_reap_transport(self):
+        # A stand-in child blocks without contacting the network. The cache uses
+        # its production subprocess cancellation path and a single download slot.
+        spawn = asyncio.create_subprocess_exec
+        for cancel_waiter in (False, True):
+            with self.subTest(cancel_waiter=cancel_waiter), tempfile.TemporaryDirectory() as temp:
+                client = HttpClient()
+                cache = ImageCache(Path(temp), client, concurrency=1)
+                children = []
+                started = asyncio.Event()
+                async def blocked(*args, **kwargs):
+                    child = await spawn(sys.executable, "-c", "import time; time.sleep(60)", **kwargs)
+                    children.append(child)
+                    started.set()
+                    return child
+
+                with patch("backend.net.asyncio.create_subprocess_exec", side_effect=blocked), \
+                     patch("backend.net.IMAGE_TRANSFER_TIMEOUT", 1 if not cancel_waiter else 30):
+                    request = asyncio.create_task(cache.get("https://i.ytimg.com/one"))
+                    await asyncio.wait_for(started.wait(), 3)
+                    if cancel_waiter:
+                        request.cancel()
+                    done, _ = await asyncio.wait([request], timeout=5)
+                    self.assertIn(request, done)
+                    with self.assertRaises(asyncio.CancelledError if cancel_waiter else TimeoutError):
+                        await request
+                async def next_image(url):
+                    self.assertIsNotNone(children[0].returncode)
+                    return Reply(200, {"content-type": "image/jpeg"}, JPEG)
+                with patch.object(client, "get_image", side_effect=next_image):
+                    await asyncio.wait_for(cache.get("https://i.ytimg.com/two"), 2)
                 self.assertFalse(cache._inflight)
 
     async def test_rejects_foreign_hosts_and_evicts_oldest(self):

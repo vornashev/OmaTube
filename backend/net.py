@@ -27,6 +27,7 @@ WARM_URLS = (
 IMAGE_HOST_SUFFIXES = ("ytimg.com", "ggpht.com", "googleusercontent.com")
 DEFAULT_IMAGE_PORT = 47865
 IMAGE_CONNECTION_LIMIT = 32
+IMAGE_TRANSFER_TIMEOUT = 15
 IMAGE_HEADER_TIMEOUT = 5
 IMAGE_WRITE_TIMEOUT = 5
 MAX_IMAGE_HEADER_BYTES = 16 * 1024
@@ -88,21 +89,39 @@ class HttpClient:
             if len(body) > max_bytes: raise ValueError("Ответ слишком велик")
         return Reply(response.status_code, {key.lower(): value for key, value in response.headers.items()}, bytes(body))
 
-    def get_image(self, url: str) -> Reply:
-        # Send each prepared GET directly through the session's pooled adapter.
-        # This leaves redirect handling here, including closing unused redirect bodies.
+    async def get_image(self, url: str) -> Reply:
         for _ in range(6):  # Initial request plus at most five redirects.
             if not allowed_image_url(url):
                 raise ValueError("Хост изображения не разрешён")
-            request = self.session.prepare_request(requests.Request("GET", url))
-            if not allowed_image_url(request.url):
-                raise ValueError("Хост изображения не разрешён")
-            adapter = self.session.get_adapter(request.url)
-            with adapter.send(request, stream=True, timeout=(5, 8), proxies=self.session.proxies) as response:
-                if not response.is_redirect:
-                    return self._read_reply(response, MAX_IMAGE)
-                url = urljoin(request.url, response.headers["Location"])
+            reply = await self._image_request(url)
+            if reply.status not in (301, 302, 303, 307, 308) or not reply.headers["location"]:
+                return reply
+            url = urljoin(url, reply.headers["location"])
         raise ValueError("Слишком много перенаправлений изображения")
+
+    async def _image_request(self, url: str) -> Reply:
+        # Keep proxy credentials out of argv and bypass user curl configuration.
+        process = await asyncio.create_subprocess_exec(
+            "/usr/bin/curl", "--disable", "--silent", "--globoff", "--proto", "=https",
+            "--disallow-username-in-url", "--connect-timeout", "5", "--max-time", str(IMAGE_TRANSFER_TIMEOUT),
+            "--max-filesize", str(MAX_IMAGE), "--user-agent", self.session.headers["User-Agent"],
+            "--write-out", "%{stderr}%{json}", "--", url,
+            env={"https_proxy": self.session.proxies.get("https", "")},
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            body, metadata = await process.communicate()
+        except asyncio.CancelledError:
+            if process.returncode is None:
+                try: process.kill()
+                except ProcessLookupError: pass
+            await process.communicate()  # Reap and drain before returning the download slot.
+            raise
+        if process.returncode:
+            raise OSError(f"Thumbnail transfer failed (curl {process.returncode})")
+        info = json.loads(metadata)
+        return Reply(info["response_code"], {"content-type": info["content_type"] or "",
+                                            "location": info["redirect_url"] or ""}, body)
 
     def get_revalidated(self, url: str, timeout: float = 8.0) -> Reply:
         """GET with ETag / Last-Modified: an unchanged feed costs a 304 instead of a full body."""
@@ -160,12 +179,18 @@ def downsized(url: str, width: int) -> str:
     return parsed._replace(path=f"{match.group(1)}mqdefault{match.group(2)}", query="").geturl()
 
 
+@dataclass
+class ImageDownload:
+    task: asyncio.Task[tuple[Path, str]]
+    waiters: int = 0
+
+
 class ImageCache:
     def __init__(self, directory: Path, client: HttpClient, max_bytes: int = 256 * 1024 * 1024, concurrency: int = 8) -> None:
         self.directory = directory
         self.client = client
         self.max_bytes = max_bytes
-        self._inflight: dict[str, asyncio.Task[tuple[Path, str]]] = {}
+        self._inflight: dict[str, ImageDownload] = {}
         self._limit = asyncio.Semaphore(concurrency)
         self._writes = 0
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -188,36 +213,47 @@ class ImageCache:
         if path.is_file() and path.stat().st_size:
             os.utime(path)
             return path, self._type(path)
-        task = self._inflight.get(target)
-        if task is None:
+        download = self._inflight.get(target)
+        if download is None:
             # Waiting belongs to the HTTP request. A timed-out request leaves no queued task.
             await self._limit.acquire()
             worker_started = False
             try:
-                task = self._inflight.get(target)
-                if task is None:
+                download = self._inflight.get(target)
+                if download is None:
                     if path.is_file() and path.stat().st_size:
                         return path, self._type(path)
                     task = asyncio.create_task(self._download(target, url, path))
-                    self._inflight[target] = task
+                    download = ImageDownload(task)
+                    self._inflight[target] = download
                     task.add_done_callback(lambda done: self._finished(target, done))
                     worker_started = True
             finally:
-                # A new worker owns the permit until its blocking I/O actually finishes.
                 if not worker_started:
                     self._limit.release()
-        return await asyncio.shield(task)
+
+        download.waiters += 1
+        try:
+            return await asyncio.shield(download.task)
+        finally:
+            download.waiters -= 1
+            if not download.waiters and not download.task.done():
+                del self._inflight[target]
+                download.task.cancel()
 
     def _finished(self, target: str, task: asyncio.Task) -> None:
-        self._inflight.pop(target)
+        current = self._inflight.get(target)
+        if current is not None and current.task is task:
+            del self._inflight[target]
         self._limit.release()
         if not task.cancelled():
-            task.exception()  # The last HTTP waiter may already have timed out.
+            task.exception()
 
     async def _download(self, target: str, original: str, path: Path) -> tuple[Path, str]:
-        reply = await asyncio.to_thread(self.client.get_image, target)
-        if reply.status == 404 and target != original:
-            reply = await asyncio.to_thread(self.client.get_image, original)
+        async with asyncio.timeout(IMAGE_TRANSFER_TIMEOUT):
+            reply = await self.client.get_image(target)
+            if reply.status == 404 and target != original:
+                reply = await self.client.get_image(original)
         if reply.status != 200 or not reply.body: raise OSError(f"HTTP {reply.status}")
         if not reply.headers.get("content-type", "").startswith("image/"): raise ValueError("Не изображение")
         temporary = path.with_suffix(".tmp")

@@ -268,8 +268,12 @@ def wait_for_install() -> bool:
 def start() -> int:
     if not wait_for_install():
         print("OmaTube is still installing; try again in a minute", file=sys.stderr); return 1
+    if os.environ.get("OMATUBE_INSTALLER") != "1" and (data_home() / ".activation-pending").is_dir():
+        installer = Path.home() / ".config/omarchy/plugins/vornashev.omatube/install.sh"
+        result = subprocess.run([str(installer), "--recover"])
+        if result.returncode: return result.returncode
     if backend_pid(): return 0
-    app = data_home() / "app"
+    app = (data_home() / "app").resolve()
     python = app / ".venv/bin/python"
     if not os.access(python, os.X_OK):
         print(f"OmaTube backend is not installed: {python}", file=sys.stderr); return 1

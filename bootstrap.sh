@@ -8,6 +8,8 @@ APP_ROOT="${XDG_DATA_HOME:-$HOME/.local/share}/omatube"
 APP="$APP_ROOT/app"
 MARKER="$APP_ROOT/.installed-version"
 
+if [[ -d "$APP_ROOT/.activation-pending" ]]; then "$ROOT/install.sh" --recover; fi
+
 if command -v jq >/dev/null; then
   VERSION="$(jq -er '.version' "$ROOT/manifest.json")"
   if [[ -r "$MARKER" && "$(<"$MARKER")" == "$VERSION" &&

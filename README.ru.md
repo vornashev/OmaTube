@@ -44,7 +44,7 @@ YouTube и YouTube Music прямо в панели [Omarchy](https://omarchy.or
 
 ## Требования
 
-Omarchy с Omarchy Shell. Больше ничего: Python, mpv, ffmpeg и jq входят в Omarchy, а остальное (yt-dlp, Deno, youtubei.js) плагин скачает сам, фиксированных версий и со сверкой контрольных сумм.
+Omarchy с Omarchy Shell. Больше ничего: Python, mpv, ffmpeg, curl и jq входят в Omarchy, а остальное (yt-dlp, Deno, youtubei.js) плагин скачает сам, фиксированных версий и со сверкой контрольных сумм.
 
 ## Установка
 

@@ -1,5 +1,6 @@
 from pathlib import Path
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -43,3 +44,52 @@ class InstallTests(unittest.TestCase):
             for path in previous:
                 self.assertEqual(path.read_text(), "previous version")
             self.assertEqual(list((data / "backend-releases").iterdir()), [])
+
+
+    def test_recover_interrupted_activation_and_interrupted_rollback(self):
+        if "--exchange" not in subprocess.check_output(["mv", "--help"], text=True):
+            self.skipTest("Omarchy activation requires GNU mv --exchange")
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            data = home / "data/omatube"
+            builds = data / "backend-releases"
+            old, new = builds / "build.00000001", builds / "build.00000002"
+            public = {"bin/omatube": home / ".local/bin/omatube",
+                      "browser-extension": data / "browser-extension",
+                      "browser-extension-firefox": data / "browser-extension-firefox",
+                      "omatube-firefox.xpi": data / "omatube-firefox.xpi",
+                      ".installed-version": data / ".installed-version"}
+            live = data / "app"
+            for name, link in public.items():
+                link.parent.mkdir(parents=True, exist_ok=True)
+                link.symlink_to(live / name)
+            for build in (old, new):
+                (build / "bin").mkdir(parents=True)
+                for name in public:
+                    (build / name).write_text(build.name)
+                cli = build / "bin/omatube"
+                cli.write_text('#!/bin/sh\necho "$1" >> "$HOME/calls"\n')
+                cli.chmod(0o755)
+            # An installer died after exchanging the selector, before committing.
+            live.symlink_to(new)
+            pending = data / ".activation-pending"
+            pending.mkdir()
+            (pending / "selector").symlink_to(old)
+            (pending / "build").write_text(new.name)
+            (pending / "was-running").touch()
+            env = {"HOME": tmp, "XDG_DATA_HOME": str(data.parent), "XDG_RUNTIME_DIR": tmp}
+            # Kill a new recovery process immediately after its real rollback rename.
+            crash = subprocess.run(["bash", "-c", """
+                mv() { command mv "$@" && kill -KILL "$BASHPID"; }
+                source "$0" --recover
+            """, str(ROOT / "install.sh")], env=env)
+            self.assertEqual(crash.returncode, -signal.SIGKILL)
+            self.assertTrue(pending.exists())
+            for name, link in public.items():
+                self.assertEqual(link.resolve(), old / name)
+            for _ in range(2):
+                subprocess.run([ROOT / "install.sh", "--recover"], env=env, check=True)
+            self.assertEqual((home / "calls").read_text().splitlines(), ["stop", "start"])
+            self.assertFalse(pending.exists())
+            self.assertFalse(new.exists())
+            self.assertEqual(live.resolve(), old)

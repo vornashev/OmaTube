@@ -44,7 +44,7 @@ YouTube and YouTube Music in your [Omarchy](https://omarchy.org/) bar. OmaTube i
 
 ## Requirements
 
-Omarchy with Omarchy Shell. Nothing else: Python, mpv, ffmpeg and jq ship with Omarchy, and the plugin fetches the rest (yt-dlp, Deno, youtubei.js) at pinned versions with checksums.
+Omarchy with Omarchy Shell. Nothing else: Python, mpv, ffmpeg, curl and jq ship with Omarchy, and the plugin fetches the rest (yt-dlp, Deno, youtubei.js) at pinned versions with checksums.
 
 ## Installation
 
